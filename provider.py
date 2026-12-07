@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from email.utils import parsedate_to_datetime
+from itertools import count
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -120,24 +121,58 @@ class Chachacha:
             raise ProviderError("schema")
         return Account(puuid, canonical_area)
 
+    async def _record_page(self, account, page):
+        # The documented queue=0 returns all modes. Callers filter the actual queue ID.
+        rows = await self._call(
+            "getRecordPage",
+            id=account.puuid,
+            area=account.area,
+            pageNumber=page,
+            pageSize=PAGE_SIZE,
+            queue=0,
+        )
+        if not isinstance(rows, list):
+            raise ProviderError("schema")
+        try:
+            parsed = [match for row in rows if (match := Match.parse(row)) is not None]
+        except ValueError:
+            raise ProviderError("schema") from None
+        return rows, parsed
+
     async def recent(self, account, since, *, max_pages=4):
-        # The documented queue=0 returns all modes. Filter on each match's actual queue ID.
         matches = {}
         for page in range(1, max_pages + 1):
-            data = await self._call(
-                "getRecordPage", id=account.puuid, area=account.area,
-                pageNumber=page, pageSize=PAGE_SIZE, queue=0,
-            )
-            if not isinstance(data, list):
-                raise ProviderError("schema")
-            try:
-                parsed = [match for row in data if (match := Match.parse(row)) is not None]
-            except ValueError:
-                raise ProviderError("schema") from None
+            rows, parsed = await self._record_page(account, page)
             matches.update((m.game_id, m) for m in parsed if m.ended_at >= since)
-            if len(data) < PAGE_SIZE or any(m.ended_at < since for m in parsed):
+            if len(rows) < PAGE_SIZE or any(m.ended_at < since for m in parsed):
                 break
         return matches.values()
+
+    async def nth_recent(self, account, queues, position):
+        """Return the one-based match in the newest-first history for those queues."""
+        if type(position) is not int or position < 1:
+            raise ValueError("position")
+        seen_games = set()
+        seen_pages = set()
+        for page in count(1):
+            rows, parsed = await self._record_page(account, page)
+            # Include remakes in the signature so different pages without eligible games can advance.
+            signature = frozenset(
+                number(row.get("info", row.get("json", row))["gameId"]) for row in rows
+            )
+            if signature in seen_pages:
+                break
+            seen_pages.add(signature)
+            for match in sorted(parsed, key=lambda m: (m.ended_at, int(m.game_id)), reverse=True):
+                if match.queue not in queues or match.game_id in seen_games:
+                    continue
+                seen_games.add(match.game_id)
+                position -= 1
+                if position == 0:
+                    return match
+            if len(rows) < PAGE_SIZE:
+                break
+        return None
 
     async def detail(self, account, game_id):
         data = await self._call("getGameDetail", matchId=game_id, area=account.area)

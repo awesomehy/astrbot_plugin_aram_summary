@@ -25,34 +25,58 @@ class Engine:
         self.binding_lock = asyncio.Lock()
         self.last_error = None
 
-    async def bind(self, chat, sender, umo, riot_id, area):
+    async def bind(self, chat, sender, umo, riot_id, area, *, auto_watch=True):
         async with self.binding_lock:
             account = await self.provider.resolve(riot_id, area)
             previous = self.store.get(chat, sender)
             bound_at = time.time_ns() // 1_000_000
-            self.store.put(Binding(chat, sender, umo, account, str(riot_id), bound_at))
+            self.store.put(Binding(chat, sender, umo, account, str(riot_id), bound_at, auto_watch))
             return account.area, previous is not None and previous.account == account
 
     async def unbind(self, chat, sender):
         async with self.binding_lock:
             return self.store.unbind(chat, sender)
 
+    async def review_recent(self, binding, position, *, umo):
+        match = await self.provider.nth_recent(binding.account, self.queues, position)
+        if match is None:
+            return None
+        match = await self._load_detail(binding.account, match)
+        if (
+            not match.complete or match.queue not in self.queues
+            or not any(player.puuid == binding.account.puuid for player in match.players)
+        ):
+            raise ProviderError("schema")
+        return await self._review(match, [binding], umo=umo)
+
+    async def _load_detail(self, account, match):
+        if match.complete and (self.review is None or match.has_review_stats):
+            return match
+        try:
+            detail = await self.provider.detail(account, match.game_id)
+        except ProviderError as error:
+            self.last_error = error.code
+            if not match.complete:
+                raise
+            return match
+        return detail if detail.complete or not match.complete else match
+
     def _groups(self, match, chat=None):
         participants = {p.puuid for p in match.players}
         groups = defaultdict(list)
-        for binding in self.store.bindings(chat):
+        for binding in self.store.bindings(chat, watching=True):
             if binding.account.puuid in participants and match.ended_at > binding.bound_at:
                 groups[binding.chat].append(binding)
         return groups
 
-    async def _review(self, match, bindings):
+    async def _review(self, match, bindings, *, umo=None):
         names = {binding.account.puuid: binding.riot_id for binding in reversed(bindings)}
         if self.review is None:
             return render_review(match, names)
         primary = bindings[0]
         team_id = next(p.team for p in match.players if p.puuid == primary.account.puuid)
         try:
-            text = await self.review(match, team_id, primary.umo)
+            text = await self.review(match, team_id, umo or primary.umo)
             if text:
                 return text
         except Exception:
@@ -97,7 +121,7 @@ class Engine:
         now = time.time_ns() // 1_000_000 if now is None else now
         self.last_error = None
         accounts = defaultdict(list)
-        for binding in self.store.bindings():
+        for binding in self.store.bindings(watching=True):
             accounts[binding.account].append(binding)
 
         # Prefer overdue accounts after an interrupted or rate-limited round.
@@ -130,17 +154,11 @@ class Engine:
             } | self._groups(match).keys()
             if not pending_chats - sent:
                 continue
-            if not match.complete or (self.review is not None and not match.has_review_stats):
-                try:
-                    detail = await self.provider.detail(next(iter(by_account)), match.game_id)
-                except ProviderError as error:
-                    self.last_error = error.code
-                    if not match.complete:
-                        deferred.update(by_account)
-                        continue
-                else:
-                    if detail.complete or not match.complete:
-                        match = detail
+            try:
+                match = await self._load_detail(next(iter(by_account)), match)
+            except ProviderError:
+                deferred.update(by_account)
+                continue
             if match.queue not in self.queues or not match.complete or not now - LOOKBACK <= match.ended_at <= now:
                 deferred.update(by_account)
                 continue

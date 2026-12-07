@@ -23,10 +23,11 @@ from .store import Store
 PLUGIN_NAME = "astrbot_plugin_aram_summary"
 USAGE = (
     "海斗战报\n"
-    "/海斗 绑定 昵称#数字ID [大区]，订阅当前群战报\n"
+    "/海斗绑定 昵称#数字ID [大区]，在当前会话绑定账号\n"
+    "/海斗战绩 [数字]，点评最近第几场，默认最近一场\n"
     "/海斗 状态，查看自己的绑定\n"
-    "/海斗 解绑，停止监测自己的账号\n"
-    "绑定时会通过绩查查查验游戏 ID，随后在本群发布绑定后结束的公开海斗战报。"
+    "/海斗 解绑，解除当前会话的绑定\n"
+    "群聊绑定后自动推送新对局，私聊可用指令随时查询。"
 )
 ERRORS = {
     "unconfigured": "海斗数据源还未配置，请机器人维护者配置绩查查 API Token。",
@@ -40,16 +41,22 @@ ERRORS = {
 }
 
 
-def _group_key(event):
+def _scope_key(event, sender, private):
     platform = str(event.get_platform_id() or "")
     bot = str(event.get_self_id() or "")
-    group = str(event.get_group_id() or "")
-    if not (platform and bot and group and event.unified_msg_origin):
+    if not (platform and sender and event.unified_msg_origin):
         return None
-    return hashlib.sha256(json.dumps([platform, bot, group], ensure_ascii=False).encode()).hexdigest()
+    if private:
+        parts = [platform, bot, "private", sender]
+    else:
+        group = str(event.get_group_id() or "")
+        if not (bot and group):
+            return None
+        parts = [platform, bot, group]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
-@register(PLUGIN_NAME, "awesomehy", "监测国服海克斯大乱斗并推送群聊点评", "1.1.0")
+@register(PLUGIN_NAME, "awesomehy", "监测国服海克斯大乱斗并生成群聊或私聊点评", "1.2.0")
 class AramMayhemPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -64,6 +71,12 @@ class AramMayhemPlugin(Star):
     async def initialize(self):
         if self.engine is not None:
             return
+        if not str(self.config.get("review_prompt") or "").strip():
+            self.config["review_prompt"] = DEFAULT_PROMPT
+            try:
+                self.config.save_config()
+            except OSError:
+                logger.warning("海斗默认提示词已加载，暂未能保存到插件设置")
         token = os.environ.get("CHACHACHA_API_TOKEN") or self.config.get("api_token", "")
         token = str(token or "").strip().removeprefix("Bearer ").strip()
         interval = max(120, min(3600, number(self.config.get("poll_interval_seconds")) or 600))
@@ -141,8 +154,21 @@ class AramMayhemPlugin(Star):
         return await self.context.send_message(umo, MessageChain().message(text))
 
     @filter.command("海斗", alias={"aram"})
-    async def aram(self, event: AstrMessageEvent, arguments: GreedyStr = ""):
-        """在本群绑定或解绑自己的英雄联盟账号，查看绑定状态。"""
+    async def aram(self, event: AstrMessageEvent, arguments: GreedyStr):
+        """查看海斗命令或管理当前会话中的账号绑定。"""
+        yield await self._reply(event, arguments.strip())
+
+    @filter.command("海斗绑定")
+    async def aram_bind(self, event: AstrMessageEvent, arguments: GreedyStr):
+        """绑定英雄联盟账号。用法：海斗绑定 昵称#数字ID 大区。"""
+        yield await self._reply(event, f"绑定 {arguments}".strip())
+
+    @filter.command("海斗战绩")
+    async def aram_history(self, event: AstrMessageEvent, arguments: GreedyStr):
+        """生成已绑定账号的最近第几场海斗点评，默认最近一场。"""
+        yield await self._reply(event, f"战绩 {arguments}".strip())
+
+    async def _reply(self, event, arguments):
         event.should_call_llm(False)
         event.stop_event()
         try:
@@ -152,41 +178,59 @@ class AramMayhemPlugin(Star):
         except Exception:
             logger.warning("海斗指令遇到本地错误")
             text = "海斗插件暂时不可用，请维护者检查。"
-        yield event.plain_result(text).stop_event()
+        return event.plain_result(text).stop_event()
 
     async def _command(self, event, arguments):
         sender = str(event.get_sender_id() or "")
-        chat = _group_key(event) if not event.is_private_chat() else None
-        if not chat or not sender:
-            return "请在要接收战报的群里使用海斗指令。"
+        private = event.is_private_chat()
+        chat = _scope_key(event, sender, private)
+        if not chat:
+            return "无法识别当前会话，请在群聊或私聊中使用海斗指令。"
         engine = self.engine
         if engine is None:
             return "海斗插件正在加载，请稍后再试。"
+        parts = arguments.split(maxsplit=1)
+        action = parts[0] if parts else ""
+        details = parts[1] if len(parts) > 1 else ""
+        scope = "当前私聊" if private else "本群"
         if arguments == "状态":
             binding = engine.store.get(chat, sender)
             if binding is None:
-                return "你在本群还没有绑定账号。\n" + USAGE
-            status = f"本群已绑定 {binding.riot_id}（{binding.account.area}）。"
+                return f"你在{scope}还没有绑定账号。\n" + USAGE
+            status = f"{scope}已绑定 {binding.riot_id}（{binding.account.area}）。"
             if not engine.provider.configured:
                 return status + "\n" + ERRORS["unconfigured"]
+            if private:
+                return status + " 使用 /海斗战绩 查询点评。"
             if engine.last_error:
                 return status + "\n" + ERRORS.get(engine.last_error, ERRORS["upstream"])
             return status + f" 轮询间隔 {engine.interval} 秒。"
         if arguments == "解绑":
             removed = await engine.unbind(chat, sender)
-            return "已解绑你在本群的账号。" if removed else "你在本群还没有绑定账号。"
-        if not arguments.startswith("绑定 "):
+            return f"已解除你在{scope}的账号绑定。" if removed else f"你在{scope}还没有绑定账号。"
+        if action == "战绩":
+            position = number(details) if details else 1
+            if not position:
+                return "请输入正整数，例如 /海斗战绩 2。留空查最近一场。"
+            binding = engine.store.get(chat, sender)
+            if binding is None:
+                return f"请先在{scope}使用 /海斗绑定 昵称#数字ID 大区。"
+            review = await engine.review_recent(binding, position, umo=str(event.unified_msg_origin))
+            return review or f"没有查到最近第 {position} 场已结算的海克斯大乱斗。"
+        if action != "绑定":
             return USAGE
         try:
-            riot_id, area = parse_binding(arguments.removeprefix("绑定 "))
+            riot_id, area = parse_binding(details)
         except ValueError:
-            return "请输入完整的昵称和数字 ID，例如 /海斗 绑定 星星汽水#12345 艾欧尼亚。"
+            return "请输入完整的昵称和数字 ID，例如 /海斗绑定 星星汽水#12345 艾欧尼亚。"
         if not engine.provider.configured:
             raise ProviderError("unconfigured")
         area = area or str(self.config.get("default_area", "") or "").strip()
         if not re.fullmatch(r"[^\s#＃]{1,24}", area):
-            return "请在数字 ID 后加上游戏大区，例如 /海斗 绑定 星星汽水#12345 艾欧尼亚。"
-        area, existing = await engine.bind(chat, sender, str(event.unified_msg_origin), riot_id, area)
+            return "请在数字 ID 后加上游戏大区，例如 /海斗绑定 星星汽水#12345 艾欧尼亚。"
+        area, existing = await engine.bind(chat, sender, str(event.unified_msg_origin), riot_id, area, auto_watch=not private)
+        if private:
+            return f"当前私聊已绑定 {riot_id}（{area}）。发送 /海斗战绩 查询最近一场。"
         if existing:
             return f"{riot_id}（{area}）已在本群监测。"
         return f"已绑定 {riot_id}（{area}）。之后结束的海克斯大乱斗会在本群出战报。"

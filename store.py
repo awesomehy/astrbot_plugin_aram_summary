@@ -12,6 +12,7 @@ class Binding:
     account: Account
     riot_id: str
     bound_at: int
+    auto_watch: bool = True
 
 
 class Store:
@@ -27,6 +28,7 @@ class Store:
                 puuid TEXT NOT NULL,
                 riot_id TEXT NOT NULL,
                 bound_at INTEGER NOT NULL,
+                auto_watch INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY (chat, sender)
             );
             CREATE TABLE IF NOT EXISTS deliveries (
@@ -44,6 +46,12 @@ class Store:
             );
         """)
 
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(bindings)")}
+            if "auto_watch" not in columns:
+                self.db.execute("ALTER TABLE bindings ADD COLUMN auto_watch INTEGER NOT NULL DEFAULT 1")
+
     def close(self):
         self.db.close()
 
@@ -51,35 +59,39 @@ class Store:
     def _binding(row):
         return Binding(
             row["chat"], row["sender"], row["umo"], Account(row["puuid"], row["area"]),
-            row["riot_id"], row["bound_at"],
+            row["riot_id"], row["bound_at"], bool(row["auto_watch"]),
         )
 
     def get(self, chat, sender):
         row = self.db.execute("SELECT * FROM bindings WHERE chat = ? AND sender = ?", (chat, sender)).fetchone()
         return self._binding(row) if row else None
 
-    def bindings(self, chat=None):
-        if chat is None:
-            rows = self.db.execute("SELECT * FROM bindings ORDER BY bound_at DESC").fetchall()
-        else:
-            rows = self.db.execute(
-                "SELECT * FROM bindings WHERE chat = ? ORDER BY bound_at DESC", (chat,),
-            ).fetchall()
+    def bindings(self, chat=None, *, watching=False):
+        conditions = []
+        args = ()
+        if chat is not None:
+            conditions.append("chat = ?")
+            args = (chat,)
+        if watching:
+            conditions.append("auto_watch = 1")
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        rows = self.db.execute(f"SELECT * FROM bindings{where} ORDER BY bound_at DESC", args)
         return [self._binding(row) for row in rows]
 
     def put(self, binding):
         with self.db:
             self.db.execute("""
-                INSERT INTO bindings VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO bindings (chat, sender, umo, area, puuid, riot_id, bound_at, auto_watch)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(chat, sender) DO UPDATE SET
                     umo = excluded.umo, area = excluded.area, puuid = excluded.puuid,
-                    riot_id = excluded.riot_id,
+                    riot_id = excluded.riot_id, auto_watch = excluded.auto_watch,
                     bound_at = CASE
                         WHEN bindings.area = excluded.area AND bindings.puuid = excluded.puuid
                         THEN bindings.bound_at ELSE excluded.bound_at END
             """, (
                 binding.chat, binding.sender, binding.umo, binding.account.area,
-                binding.account.puuid, binding.riot_id, binding.bound_at,
+                binding.account.puuid, binding.riot_id, binding.bound_at, int(binding.auto_watch),
             ))
 
     def unbind(self, chat, sender):
