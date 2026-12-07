@@ -12,11 +12,17 @@
     "default": "",
     "hint": "填游戏内大区名称，例如艾欧尼亚。留空时群成员绑定需要提供大区。"
   },
+  "enable_auto_poll": {
+    "description": "启用战绩自动轮询",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。开启后才会定期查询群聊绑定账号的战绩，并推送新对局。"
+  },
   "poll_interval_seconds": {
     "description": "轮询间隔（秒）",
     "type": "int",
     "default": 600,
-    "hint": "范围 120–3600 秒。每轮对每个不同账号请求一次或多次，额度以数据源为准。"
+    "hint": "仅开启战绩自动轮询时生效，范围 120–3600 秒。每轮对每个不同账号请求一次或多次。"
   },
   "aramhex_sync_interval_hours": {
     "description": "AramHex 数据同步间隔（小时）",

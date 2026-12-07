@@ -27,7 +27,7 @@ USAGE = (
     "/海斗战绩 [数字]，点评最近第几场，默认最近一场\n"
     "/海斗 状态，查看自己的绑定\n"
     "/海斗 解绑，解除当前会话的绑定\n"
-    "群聊绑定后自动推送新对局，私聊可用指令随时查询。"
+    "群聊和私聊都可用指令查询。开启自动轮询后，群聊还可接收新对局战报。"
 )
 ERRORS = {
     "unconfigured": "海斗数据源还未配置，请机器人维护者配置绩查查 API Token。",
@@ -56,7 +56,7 @@ def _scope_key(event, sender, private):
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
-@register(PLUGIN_NAME, "awesomehy", "监测国服海克斯大乱斗并生成群聊或私聊点评", "1.2.0")
+@register(PLUGIN_NAME, "awesomehy", "查询国服海克斯大乱斗并生成群聊或私聊点评", "1.2.1")
 class AramMayhemPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -89,7 +89,7 @@ class AramMayhemPlugin(Star):
         provider = Chachacha(token)
         self.engine = Engine(store, provider, self._send, logger, interval, queues or {DEFAULT_QUEUE}, review=self._model_review)
         self.sync_task = asyncio.create_task(self._sync_aramhex(sync_hours * 3600), name=f"{PLUGIN_NAME}:aramhex")
-        if provider.configured:
+        if self.config.get("enable_auto_poll") is True and provider.configured:
             self.task = asyncio.create_task(self.engine.run(), name=f"{PLUGIN_NAME}:watch")
 
     async def terminate(self):
@@ -202,6 +202,8 @@ class AramMayhemPlugin(Star):
                 return status + "\n" + ERRORS["unconfigured"]
             if private:
                 return status + " 使用 /海斗战绩 查询点评。"
+            if self.task is None:
+                return status + " 自动轮询已关闭，使用 /海斗战绩 查询点评。"
             if engine.last_error:
                 return status + "\n" + ERRORS.get(engine.last_error, ERRORS["upstream"])
             return status + f" 轮询间隔 {engine.interval} 秒。"
@@ -231,6 +233,8 @@ class AramMayhemPlugin(Star):
         area, existing = await engine.bind(chat, sender, str(event.unified_msg_origin), riot_id, area, auto_watch=not private)
         if private:
             return f"当前私聊已绑定 {riot_id}（{area}）。发送 /海斗战绩 查询最近一场。"
+        if self.task is None:
+            return f"本群已绑定 {riot_id}（{area}）。发送 /海斗战绩 查询最近一场。"
         if existing:
             return f"{riot_id}（{area}）已在本群监测。"
         return f"已绑定 {riot_id}（{area}）。之后结束的海克斯大乱斗会在本群出战报。"
