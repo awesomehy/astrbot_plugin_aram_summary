@@ -1,0 +1,46 @@
+{
+  "api_token": {
+    "description": "绩查查 API Token",
+    "type": "string",
+    "secret": true,
+    "default": "",
+    "hint": "由服务商授权。也可给 AstrBot 进程设置 CHACHACHA_API_TOKEN，优先于这里的值。"
+  },
+  "default_area": {
+    "description": "默认国服大区",
+    "type": "string",
+    "default": "",
+    "hint": "填游戏内大区名称，例如艾欧尼亚。留空时群成员绑定需要提供大区。"
+  },
+  "poll_interval_seconds": {
+    "description": "轮询间隔（秒）",
+    "type": "int",
+    "default": 600,
+    "hint": "范围 120–3600 秒。每轮对每个不同账号请求一次或多次，额度以数据源为准。"
+  },
+  "aramhex_sync_interval_hours": {
+    "description": "AramHex 数据同步间隔（小时）",
+    "type": "int",
+    "default": 24,
+    "hint": "范围 1–168 小时。启动时检查快照，此后定期检查更新；下载失败时继续使用可用的本地缓存。"
+  },
+  "review_provider_id": {
+    "description": "点评使用的聊天模型",
+    "type": "string",
+    "_special": "select_provider",
+    "default": "",
+    "hint": "优先使用这里指定的模型。未指定或不可用时，使用接收战报的群会话当前选择的聊天模型。"
+  },
+  "review_prompt": {
+    "description": "赛后点评提示词",
+    "type": "text",
+    "default": "",
+    "hint": "留空使用内置的群聊锐评提示词。可以用 {{MATCH_JSON}} 指定对局数据位置；没有该占位符时会在提示词末尾附上数据。"
+  },
+  "mayhem_queue_ids": {
+    "description": "海克斯大乱斗队列 ID",
+    "type": "list",
+    "default": ["2400"],
+    "hint": "默认只监测队列 2400。"
+  }
+}
