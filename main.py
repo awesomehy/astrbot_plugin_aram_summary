@@ -4,7 +4,9 @@ import json
 import os
 import re
 import time
+from base64 import b64encode
 from contextlib import suppress
+from functools import partial
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -16,11 +18,15 @@ from .engine import Engine
 from .game_assets import GameAssets, _patch
 from .matches import DEFAULT_QUEUE, number, parse_binding
 from .provider import Chachacha, ProviderError
-from .report import DEFAULT_PROMPT, build_match_payload, render_prompt
+from .report import (
+    DEFAULT_PROMPT, Review, append_settlement_prompt, build_match_payload, read_settlement_review, render_prompt,
+)
+from .settlement import build_settlement
 from .store import Store
 
 
 PLUGIN_NAME = "astrbot_plugin_aram_summary"
+LEGACY_DEFAULT_PROMPT_SHA256 = "e79a90dac3bd963205899ed090f276c8660ee9706487c911d2f35a09e27b9d44"
 USAGE = (
     "海斗战报\n"
     "/海斗绑定 昵称#数字ID [大区]，在当前会话绑定账号\n"
@@ -56,7 +62,7 @@ def _scope_key(event, sender, private):
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
-@register(PLUGIN_NAME, "awesomehy", "查询国服海克斯大乱斗并生成群聊或私聊点评", "1.2.1")
+@register(PLUGIN_NAME, "awesomehy", "查询国服海克斯大乱斗并生成群聊或私聊点评", "1.3.0")
 class AramMayhemPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -67,11 +73,14 @@ class AramMayhemPlugin(Star):
         self.aramhex = None
         self.assets = None
         self.assets_retry_at = 0.0
+        self.settlement_directory = None
 
     async def initialize(self):
         if self.engine is not None:
             return
-        if not str(self.config.get("review_prompt") or "").strip():
+        configured_prompt = str(self.config.get("review_prompt") or "").replace("\r\n", "\n").strip()
+        prompt_hash = hashlib.sha256(configured_prompt.encode("utf-8")).hexdigest()
+        if not configured_prompt or prompt_hash == LEGACY_DEFAULT_PROMPT_SHA256:
             self.config["review_prompt"] = DEFAULT_PROMPT
             try:
                 self.config.save_config()
@@ -85,9 +94,14 @@ class AramMayhemPlugin(Star):
         queues = {queue for item in raw_queues if (queue := number(item))} if isinstance(raw_queues, list) else set()
         directory = StarTools.get_data_dir(PLUGIN_NAME)
         self.aramhex = AramHex(directory / "aramhex", sync_hours * 3600)
+        self.settlement_directory = directory / "settlement"
         store = Store(directory / "state.sqlite3")
         provider = Chachacha(token)
-        self.engine = Engine(store, provider, self._send, logger, interval, queues or {DEFAULT_QUEUE}, review=self._model_review)
+        self.engine = Engine(
+            store, provider, self._send, logger, interval, queues or {DEFAULT_QUEUE},
+            review=self._model_review,
+            decorate_review=self._attach_settlement_image if self.config.get("generate_settlement_image") is True else None,
+        )
         self.sync_task = asyncio.create_task(self._sync_aramhex(sync_hours * 3600), name=f"{PLUGIN_NAME}:aramhex")
         if self.config.get("enable_auto_poll") is True and provider.configured:
             self.task = asyncio.create_task(self.engine.run(), name=f"{PLUGIN_NAME}:watch")
@@ -129,8 +143,12 @@ class AramMayhemPlugin(Star):
         payload = build_match_payload(match, team_id, self.assets, snapshot)
         template = str(self.config.get("review_prompt") or "").strip() or DEFAULT_PROMPT
         prompt = render_prompt(template, payload)
+        with_image = self.config.get("generate_settlement_image") is True
+        if with_image:
+            settlement = build_settlement(match, team_id, self.assets)
+            prompt = append_settlement_prompt(prompt, settlement.prompt_facts())
         try:
-            return await self._generate_review(provider_id, prompt)
+            text = await self._generate_review(provider_id, prompt)
         except Exception:
             if not preferred:
                 raise
@@ -138,7 +156,24 @@ class AramMayhemPlugin(Star):
             if fallback == preferred:
                 raise
             logger.warning("海斗指定模型不可用，改用群会话的聊天模型")
-            return await self._generate_review(fallback, prompt)
+            text = await self._generate_review(fallback, prompt)
+        return read_settlement_review(text) if with_image else text
+
+    async def _attach_settlement_image(self, match, team_id, names, review):
+        text = review.text if isinstance(review, Review) else review
+        reason = review.reason if isinstance(review, Review) else None
+        assets = self.assets if self.assets and self.assets.patch == _patch(match.game_version) else None
+        try:
+            from .settlement_assets import make_settlement_image
+
+            card = build_settlement(match, team_id, assets, names)
+            image = await asyncio.to_thread(
+                make_settlement_image, card, match, team_id, self.settlement_directory, reason=reason,
+            )
+        except Exception:
+            logger.warning("海斗结算图生成失败，本局仅发送文字点评")
+            return text
+        return Review(text, image=image)
 
     async def _generate_review(self, provider_id, prompt):
         response = await asyncio.wait_for(
@@ -150,8 +185,22 @@ class AramMayhemPlugin(Star):
             raise ValueError("海斗模型点评为空或过长")
         return result.strip()
 
-    async def _send(self, umo, text):
-        return await self.context.send_message(umo, MessageChain().message(text))
+    @staticmethod
+    async def _send_review(send, review):
+        text = review.text if isinstance(review, Review) else review
+        sent = await send(MessageChain().message(text))
+        if sent is not False and isinstance(review, Review) and review.image:
+            try:
+                image = MessageChain().base64_image(b64encode(review.image).decode("ascii"))
+                image_sent = await send(image)
+            except Exception:
+                image_sent = False
+            if image_sent is False:
+                logger.warning("海斗结算图发送失败，文字点评已发送")
+        return sent
+
+    async def _send(self, umo, review):
+        return await self._send_review(partial(self.context.send_message, umo), review)
 
     @filter.command("海斗", alias={"aram"})
     async def aram(self, event: AstrMessageEvent, arguments: GreedyStr):
@@ -178,6 +227,11 @@ class AramMayhemPlugin(Star):
         except Exception:
             logger.warning("海斗指令遇到本地错误")
             text = "海斗插件暂时不可用，请维护者检查。"
+        if isinstance(text, Review):
+            if text.image:
+                await self._send_review(event.send, text)
+                return event.make_result().stop_event()
+            text = text.text
         return event.plain_result(text).stop_event()
 
     async def _command(self, event, arguments):

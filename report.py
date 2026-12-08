@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -10,6 +11,31 @@ MATCH_PLACEHOLDER = "{{MATCH_JSON}}"
 DEFAULT_PROMPT = json.loads(
     Path(__file__).with_name("_conf_schema.json").read_text(encoding="utf-8")
 )["review_prompt"]["default"]
+SETTLEMENT_PROMPT = Path(__file__).with_name("settlement_prompt.txt").read_text(encoding="utf-8").strip()
+SETTLEMENT_REASON_MARKER = "【结算图理由】"
+
+
+@dataclass(frozen=True, slots=True)
+class Review:
+    text: str
+    reason: str | None = None
+    image: bytes | None = None
+
+
+def append_settlement_prompt(prompt, facts):
+    data = json.dumps(facts, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return f"{prompt}\n\n{SETTLEMENT_PROMPT}\n{data}"
+
+
+def read_settlement_review(response):
+    lines = response.splitlines()
+    if not lines or not lines[-1].lstrip().startswith(SETTLEMENT_REASON_MARKER):
+        return Review(response)
+    text = "\n".join(lines[:-1]).strip()
+    reason = lines[-1].lstrip().removeprefix(SETTLEMENT_REASON_MARKER).lstrip("：: ").strip()
+    if not text:
+        raise ValueError("海斗模型未生成点评正文")
+    return Review(text, reason if 0 < len(reason) <= 88 else None)
 
 
 def _statistics(player, team_kills):

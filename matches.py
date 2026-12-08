@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 
 DEFAULT_QUEUE = 2400
+REMAKE_BELOW_SECONDS = 8 * 60
 BEIJING = timezone(timedelta(hours=8))
 BINDING = re.compile(r"([^#＃\x00-\x1f]{1,32})[#＃]([0-9]{1,12})(?:[ \t]+([^\s#＃]{1,24}))?")
 
@@ -68,6 +69,10 @@ class Player:
     tower_kills: int | None = None
     time_dead: int | None = None
     kill_participation: float | None = None
+    gold: int | None = None
+    triple_kills: int | None = None
+    quadra_kills: int | None = None
+    penta_kills: int | None = None
 
     @classmethod
     def parse(cls, raw):
@@ -103,6 +108,10 @@ class Player:
             tower_kills=number(raw.get("turretKills")),
             time_dead=number(raw.get("totalTimeSpentDead")),
             kill_participation=involvement,
+            gold=number(raw.get("goldEarned")),
+            triple_kills=number(raw.get("tripleKills")),
+            quadra_kills=number(raw.get("quadraKills")),
+            penta_kills=number(raw.get("pentaKills")),
         )
 
 
@@ -111,10 +120,14 @@ class Match:
     game_id: str
     queue: int
     ended_at: int
-    duration: int
+    duration: int | None
     players: tuple[Player, ...]
     game_version: str = ""
     team_totals: tuple[tuple[int, int | None, int | None], ...] = ()
+
+    @property
+    def is_remake(self):
+        return self.duration is not None and self.duration < REMAKE_BELOW_SECONDS
 
     @property
     def complete(self):
@@ -144,13 +157,16 @@ class Match:
         queue = number(row.get("queueId"))
         if not game_id or queue is None:
             raise ValueError("match")
-        duration = number(row.get("gameDuration")) or 0
+        duration = number(row.get("gameDuration"))
         ended_at = number(row.get("gameEndTimestamp"))
-        if not ended_at and duration:
+        if not ended_at and duration is not None:
             started_at = number(row.get("gameStartTimestamp")) or number(row.get("gameCreation"))
             ended_at = started_at + duration * 1000 if started_at else None
         result = row.get("endOfGameResult")
-        if not ended_at or duration < 240 or result not in (None, "", "GameComplete"):
+        if not ended_at or (
+            duration is not None and duration >= REMAKE_BELOW_SECONDS
+            and result not in (None, "", "GameComplete")
+        ):
             return None
         if not 10**12 <= ended_at < 10**13:
             raise ValueError("timestamp")

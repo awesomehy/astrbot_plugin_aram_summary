@@ -143,20 +143,20 @@ class Chachacha:
         matches = {}
         for page in range(1, max_pages + 1):
             rows, parsed = await self._record_page(account, page)
-            matches.update((m.game_id, m) for m in parsed if m.ended_at >= since)
+            matches.update((m.game_id, m) for m in parsed if not m.is_remake and m.ended_at >= since)
             if len(rows) < PAGE_SIZE or any(m.ended_at < since for m in parsed):
                 break
         return matches.values()
 
     async def nth_recent(self, account, queues, position):
-        """Return the one-based match in the newest-first history for those queues."""
+        """Return the one-based match, including remakes, in the requested queues."""
         if type(position) is not int or position < 1:
             raise ValueError("position")
         seen_games = set()
         seen_pages = set()
         for page in count(1):
             rows, parsed = await self._record_page(account, page)
-            # Include remakes in the signature so different pages without eligible games can advance.
+            # Keep other modes and rejected records in the repeated-page check.
             signature = frozenset(
                 number(row.get("info", row.get("json", row))["gameId"]) for row in rows
             )

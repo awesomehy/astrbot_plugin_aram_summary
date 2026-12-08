@@ -11,10 +11,11 @@ HOUR = 3600_000
 LOOKBACK = 36 * HOUR
 OVERLAP = HOUR // 2
 GLOBAL_ERRORS = {"auth", "rate_limit", "connection", "unconfigured"}
+REMAKE_REPLY = "本局是重开对局。"
 
 
 class Engine:
-    def __init__(self, store, provider, send, logger, interval, queues, *, review=None):
+    def __init__(self, store, provider, send, logger, interval, queues, *, review=None, decorate_review=None):
         self.store = store
         self.provider = provider
         self.send = send
@@ -22,6 +23,7 @@ class Engine:
         self.interval = interval
         self.queues = queues
         self.review = review
+        self.decorate_review = decorate_review
         self.binding_lock = asyncio.Lock()
         self.last_error = None
 
@@ -41,25 +43,37 @@ class Engine:
         match = await self.provider.nth_recent(binding.account, self.queues, position)
         if match is None:
             return None
+        if match.is_remake:
+            return REMAKE_REPLY
         match = await self._load_detail(binding.account, match)
+        if match.queue not in self.queues:
+            raise ProviderError("schema")
+        if match.is_remake:
+            return REMAKE_REPLY
         if (
-            not match.complete or match.queue not in self.queues
+            not match.complete
             or not any(player.puuid == binding.account.puuid for player in match.players)
         ):
             raise ProviderError("schema")
         return await self._review(match, [binding], umo=umo)
 
     async def _load_detail(self, account, match):
-        if match.complete and (self.review is None or match.has_review_stats):
+        if match.duration is not None and match.complete and (self.review is None or match.has_review_stats):
             return match
         try:
             detail = await self.provider.detail(account, match.game_id)
         except ProviderError as error:
             self.last_error = error.code
-            if not match.complete:
+            if match.duration is None or not match.complete:
                 raise
             return match
-        return detail if detail.complete or not match.complete else match
+        if detail.is_remake:
+            return detail
+        if detail.duration is None:
+            if match.duration is None:
+                raise ProviderError("schema")
+            return match
+        return detail if detail.complete or not match.complete or match.duration is None else match
 
     def _groups(self, match, chat=None):
         participants = {p.puuid for p in match.players}
@@ -71,17 +85,20 @@ class Engine:
 
     async def _review(self, match, bindings, *, umo=None):
         names = {binding.account.puuid: binding.riot_id for binding in reversed(bindings)}
-        if self.review is None:
+        if self.review is None and self.decorate_review is None:
             return render_review(match, names)
         primary = bindings[0]
         team_id = next(p.team for p in match.players if p.puuid == primary.account.puuid)
-        try:
-            text = await self.review(match, team_id, umo or primary.umo)
-            if text:
-                return text
-        except Exception:
-            self.logger.warning("海斗模型点评不可用，本局改发简报")
-        return render_review(match, names, team_id=team_id)
+        result = None
+        if self.review is not None:
+            try:
+                result = await self.review(match, team_id, umo or primary.umo)
+            except Exception:
+                self.logger.warning("海斗模型点评不可用，本局改发简报")
+        result = result or render_review(match, names, team_id=team_id)
+        if self.decorate_review is not None:
+            return await self.decorate_review(match, team_id, names, result)
+        return result
 
     async def _publish(self, match):
         needs_retry = False
@@ -141,7 +158,7 @@ class Engine:
                 continue
             checked.add(account)
             for match in matches:
-                if match.queue in self.queues and since <= match.ended_at <= now:
+                if not match.is_remake and match.queue in self.queues and since <= match.ended_at <= now:
                     candidates[match.game_id][account] = match
 
         ordered = sorted(candidates.values(), key=lambda by_account: next(iter(by_account.values())).ended_at)
@@ -158,6 +175,8 @@ class Engine:
                 match = await self._load_detail(next(iter(by_account)), match)
             except ProviderError:
                 deferred.update(by_account)
+                continue
+            if match.is_remake:
                 continue
             if match.queue not in self.queues or not match.complete or not now - LOOKBACK <= match.ended_at <= now:
                 deferred.update(by_account)
