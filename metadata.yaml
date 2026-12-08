@@ -1,7 +1,7 @@
 name: astrbot_plugin_aram_summary
 display_name: 海斗战报
 desc: 在群聊或私聊绑定国服英雄联盟 ID，结合 AramHex 与 AstrBot 聊天模型生成海克斯大乱斗点评。
-version: v1.3.0
+version: v1.3.1
 author: awesomehy
 repo: https://github.com/awesomehy/astrbot_plugin_aram_summary
 astrbot_version: ">=4.23.0,<5"

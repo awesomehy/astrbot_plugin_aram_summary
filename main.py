@@ -26,7 +26,10 @@ from .store import Store
 
 
 PLUGIN_NAME = "astrbot_plugin_aram_summary"
-LEGACY_DEFAULT_PROMPT_SHA256 = "e79a90dac3bd963205899ed090f276c8660ee9706487c911d2f35a09e27b9d44"
+LEGACY_DEFAULT_PROMPT_HASHES = (
+    "e79a90dac3bd963205899ed090f276c8660ee9706487c911d2f35a09e27b9d44",
+    "074566369405e18766f5a92a47c33ba46fb34c628904a02e22714c565c7a6063",
+)
 USAGE = (
     "海斗战报\n"
     "/海斗绑定 昵称#数字ID [大区]，在当前会话绑定账号\n"
@@ -62,7 +65,7 @@ def _scope_key(event, sender, private):
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
-@register(PLUGIN_NAME, "awesomehy", "查询国服海克斯大乱斗并生成群聊或私聊点评", "1.3.0")
+@register(PLUGIN_NAME, "awesomehy", "查询国服海克斯大乱斗并生成群聊或私聊点评", "1.3.1")
 class AramMayhemPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -80,7 +83,7 @@ class AramMayhemPlugin(Star):
             return
         configured_prompt = str(self.config.get("review_prompt") or "").replace("\r\n", "\n").strip()
         prompt_hash = hashlib.sha256(configured_prompt.encode("utf-8")).hexdigest()
-        if not configured_prompt or prompt_hash == LEGACY_DEFAULT_PROMPT_SHA256:
+        if not configured_prompt or prompt_hash in LEGACY_DEFAULT_PROMPT_HASHES:
             self.config["review_prompt"] = DEFAULT_PROMPT
             try:
                 self.config.save_config()
