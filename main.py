@@ -65,7 +65,7 @@ def _scope_key(event, sender, private):
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
-@register(PLUGIN_NAME, "awesomehy", "查询国服海克斯大乱斗并生成群聊或私聊点评", "1.3.1")
+@register(PLUGIN_NAME, "awesomehy", "查询国服海克斯大乱斗并生成群聊或私聊点评", "1.3.2")
 class AramMayhemPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)

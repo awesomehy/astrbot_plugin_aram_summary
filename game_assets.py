@@ -15,7 +15,6 @@ RARITIES = {
     "kSilver": "白银", "kGold": "黄金", "kPrismatic": "棱彩",
     "0": "白银", "1": "黄金", "2": "棱彩",
 }
-SLOTS = ("passive", "q", "w", "e", "r")
 TEMPLATE = re.compile(r"@[^@]+@|\{\{[^}]+\}\}|[?]\s*(?:%|秒|层|点)")
 
 
@@ -95,7 +94,6 @@ class GameAssets:
         self.patch = _patch(game_version)
         self.warnings = []
         self._entries = {kind: {} for kind in ("champion", "spell", "item", "augment")}
-        self._skills = {}
 
     @classmethod
     def load(cls, game_version=None):
@@ -245,35 +243,3 @@ class GameAssets:
                 result["effect"] = effect.replace("0护盾值", "护盾")
                 result["effect_note"] = "此版本的静态资料未解析护盾数值。"
         return result
-
-    def champion_skills(self, champion_id):
-        """Fetch Chinese passive and Q/W/E/R text on first use of this champion."""
-        champion_id = _id(champion_id)
-        if not champion_id:
-            return []
-        if champion_id not in self._skills:
-            self._skills[champion_id] = self._champion_skills(champion_id)
-        return self._skills[champion_id]
-
-    def _champion_skills(self, champion_id):
-        url = TENCENT + f"js/hero/{champion_id}.js"
-        _, data = _fetch(url)
-        data = _dict(data)
-        version = _patch(data.get("version"))
-        rows = [row for row in _rows(data.get("spells"))]
-        if self.patch and (not rows or version != self.patch):
-            alternate_url = COMMUNITY.format(patch=self.patch) + f"champions/{champion_id}.json"
-            _, alternate = _fetch(alternate_url)
-            alternate = _dict(alternate)
-            if alternate:
-                passive = {"spellKey": "passive", **_dict(alternate.get("passive"))}
-                rows = [passive, *_rows(alternate.get("spells"))]
-                url, version = alternate_url, self.patch
-        slots = {str(row.get("spellKey")).lower(): row for row in rows}
-        return [{
-            "slot": slot,
-            "name": _plain(slots[slot].get("name")),
-            "effect": _plain(slots[slot].get("description") or slots[slot].get("dynamicDescription")),
-            "source": url,
-            "version": version,
-        } for slot in SLOTS if slot in slots]
